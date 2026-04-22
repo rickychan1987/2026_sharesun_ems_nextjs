@@ -1,0 +1,292 @@
+// This is your Prisma schema file,
+// learn more about it in the docs: https://pris.ly/d/prisma-schema
+
+// Get a free hosted Postgres database in seconds: `npx create-db`
+
+generator client {
+  provider = "prisma-client"
+  output   = "../app/generated/prisma"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+// ═══════════════════════════════════════════════════════════
+// ENUMS - Predefined Types
+// ═══════════════════════════════════════════════════════════
+
+enum Role {
+  ADMIN      // Full system access
+  MANAGER    // Department-level access
+  EMPLOYEE   // Personal data access only
+}
+
+enum LeaveStatus {
+  PENDING           // Just submitted
+  MANAGER_APPROVED  // Manager approved, waiting for admin
+  APPROVED          // Fully approved by admin
+  REJECTED          // Rejected by manager or admin
+}
+
+enum LeaveType {
+  ANNUAL      // Yearly vacation
+  SICK        // Medical leave
+  PERSONAL    // Personal matters
+  UNPAID      // Unpaid leave
+}
+
+// ═══════════════════════════════════════════════════════════
+// CORE MODELS
+// ═══════════════════════════════════════════════════════════
+
+// ──────────────────────────────────────────────────────────
+// User - Base authentication model
+// ──────────────────────────────────────────────────────────
+model User {
+  id        String   @id @default(cuid())
+  email     String   @unique
+  password  String   // Hashed with bcrypt
+  role      Role     @default(EMPLOYEE)
+  isActive  Boolean  @default(true)
+  
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  // Relationships - ONE user can be ONE of these:
+  employeeProfile EmployeeProfile?
+  managerProfile  ManagerProfile?
+
+  @@index([email])
+  @@index([role])
+  @@map("users")
+}
+
+// ──────────────────────────────────────────────────────────
+// Department - Business units
+// ──────────────────────────────────────────────────────────
+model Department {
+  id          String   @id @default(cuid())
+  name        String   @unique  // "IT", "HR", "Sales", "Marketing"
+  description String?
+  
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  // Relationships
+  manager   ManagerProfile?   // ONE department has ONE manager
+  employees EmployeeProfile[] // ONE department has MANY employees
+
+  @@map("departments")
+}
+
+// ──────────────────────────────────────────────────────────
+// ManagerProfile - Extends User for managers
+// ──────────────────────────────────────────────────────────
+model ManagerProfile {
+  id        String   @id @default(cuid())
+  
+  // Personal Info
+  firstName String
+  lastName  String
+  phone     String?
+  
+  // Foreign Keys
+  userId       String     @unique
+  departmentId String     @unique  // ONE manager per department
+  
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  // Relationships
+  user       User              @relation(fields: [userId], references: [id], onDelete: Cascade)
+  department Department        @relation(fields: [departmentId], references: [id], onDelete: Restrict)
+  employees  EmployeeProfile[] // MANY employees report to this manager
+  
+  // Leave requests approved by this manager
+  approvedLeaveRequests LeaveRequest[] @relation("ManagerApprover")
+
+  @@index([userId])
+  @@index([departmentId])
+  @@map("manager_profiles")
+}
+
+// ──────────────────────────────────────────────────────────
+// EmployeeProfile - Extends User for employees
+// ──────────────────────────────────────────────────────────
+model EmployeeProfile {
+  id        String   @id @default(cuid())
+  
+  // Personal Info
+  firstName   String
+  lastName    String
+  phone       String?
+  dateOfBirth DateTime?
+  address     String?
+  
+  // Employment Info
+  employeeCode String   @unique  // "EMP001", "EMP002", etc.
+  position     String              // "Software Engineer", "Sales Rep"
+  salary       Decimal  @db.Decimal(10, 2)  // 50000.00
+  hireDate     DateTime @default(now())
+  
+  // Foreign Keys
+  userId       String  @unique
+  departmentId String
+  managerId    String  // Reports to this manager
+  
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  // Relationships
+  user       User            @relation(fields: [userId], references: [id], onDelete: Cascade)
+  department Department      @relation(fields: [departmentId], references: [id], onDelete: Restrict)
+  manager    ManagerProfile  @relation(fields: [managerId], references: [id], onDelete: Restrict)
+  
+  // ONE employee has MANY of these:
+  leaveRequests  LeaveRequest[]
+  timeTrackings  TimeTracking[]
+  payrolls       Payroll[]
+  leaveBalances  LeaveBalance[]
+
+  @@index([userId])
+  @@index([departmentId])
+  @@index([managerId])
+  @@index([employeeCode])
+  @@map("employee_profiles")
+}
+
+// ──────────────────────────────────────────────────────────
+// LeaveRequest - Employee leave applications
+// ──────────────────────────────────────────────────────────
+model LeaveRequest {
+  id        String   @id @default(cuid())
+  
+  // Leave Details
+  leaveType   LeaveType
+  startDate   DateTime
+  endDate     DateTime
+  reason      String
+  status      LeaveStatus @default(PENDING)
+  
+  // Approval Chain
+  managerApprovedAt DateTime?
+  adminApprovedAt   DateTime?
+  rejectionReason   String?
+  
+  // Foreign Keys
+  employeeId        String
+  managerApproverId String?  // Manager who approved/rejected
+  adminApproverId   String?  // Admin who gave final approval
+  
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  // Relationships
+  employee        EmployeeProfile @relation(fields: [employeeId], references: [id], onDelete: Cascade)
+  managerApprover ManagerProfile? @relation("ManagerApprover", fields: [managerApproverId], references: [id], onDelete: SetNull)
+  
+  @@index([employeeId])
+  @@index([status])
+  @@index([startDate, endDate])
+  @@map("leave_requests")
+}
+
+// ──────────────────────────────────────────────────────────
+// TimeTracking - Clock in/out records
+// ──────────────────────────────────────────────────────────
+model TimeTracking {
+  id        String   @id @default(cuid())
+  
+  date      DateTime @default(now()) @db.Date
+  clockIn   DateTime
+  clockOut  DateTime?
+  
+  // Calculated field (in hours)
+  hoursWorked Decimal? @db.Decimal(4, 2)  // 8.50 hours
+  
+  notes     String?
+  
+  // Foreign Keys
+  employeeId String
+  
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  // Relationships
+  employee EmployeeProfile @relation(fields: [employeeId], references: [id], onDelete: Cascade)
+
+  @@index([employeeId])
+  @@index([date])
+  @@map("time_trackings")
+}
+
+// ──────────────────────────────────────────────────────────
+// Payroll - Monthly salary records
+// ──────────────────────────────────────────────────────────
+model Payroll {
+  id        String   @id @default(cuid())
+  
+  // Period
+  month     Int      // 1-12
+  year      Int      // 2024
+  
+  // Amounts
+  baseSalary    Decimal @db.Decimal(10, 2)
+  bonus         Decimal @db.Decimal(10, 2) @default(0)
+  deductions    Decimal @db.Decimal(10, 2) @default(0)
+  netSalary     Decimal @db.Decimal(10, 2)  // baseSalary + bonus - deductions
+  
+  // Status
+  isPaid        Boolean  @default(false)
+  paidAt        DateTime?
+  
+  // Foreign Keys
+  employeeId String
+  
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  // Relationships
+  employee EmployeeProfile @relation(fields: [employeeId], references: [id], onDelete: Cascade)
+
+  @@unique([employeeId, month, year])  // One payroll per employee per month
+  @@index([employeeId])
+  @@index([month, year])
+  @@map("payrolls")
+}
+
+// ──────────────────────────────────────────────────────────
+// LeaveBalance - Track remaining leave days
+// ──────────────────────────────────────────────────────────
+model LeaveBalance {
+  id        String   @id @default(cuid())
+  
+  year      Int      // 2024
+  
+  // Leave Days
+  annualTotal     Int @default(20)     // Total annual leave per year
+  annualUsed      Int @default(0)      // Days used
+  annualRemaining Int @default(20)     // Remaining
+  
+  sickTotal       Int @default(10)
+  sickUsed        Int @default(0)
+  sickRemaining   Int @default(10)
+  
+  personalTotal     Int @default(5)
+  personalUsed      Int @default(0)
+  personalRemaining Int @default(5)
+  
+  // Foreign Keys
+  employeeId String
+  
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  // Relationships
+  employee EmployeeProfile @relation(fields: [employeeId], references: [id], onDelete: Cascade)
+
+  @@unique([employeeId, year])  // One balance record per employee per year
+  @@index([employeeId])
+  @@map("leave_balances")
+}
